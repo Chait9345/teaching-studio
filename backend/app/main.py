@@ -1,7 +1,8 @@
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import health
+from app.api.routes import auth, health
 from app.core.config import settings
 
 
@@ -23,6 +24,12 @@ app.include_router(
     health.router,
     prefix=settings.API_V1_PREFIX,
     tags=["Health"],
+)
+
+app.include_router(
+    auth.router,
+    prefix=f"{settings.API_V1_PREFIX}/auth",
+    tags=["Authentication"],
 )
 
 
