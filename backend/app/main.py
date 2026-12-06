@@ -2,7 +2,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, health
+from app.api.routes import auth, health,profile
 from app.core.config import settings
 
 
@@ -31,7 +31,11 @@ app.include_router(
     prefix=f"{settings.API_V1_PREFIX}/auth",
     tags=["Authentication"],
 )
-
+app.include_router(
+    profile.router,
+    prefix=f"{settings.API_V1_PREFIX}/profile",
+    tags=["Profile"],
+)
 
 @app.get("/")
 async def root():
