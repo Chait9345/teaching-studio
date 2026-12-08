@@ -62,7 +62,7 @@ def _layout_aware_page_text(page: pymupdf.Page) -> tuple[str, str]:
     # The supplied two-column pages contain several independent blocks per side.
     # Do not use block-edge overlap as a gutter test: watermark and equation
     # blocks can extend across the visual gutter even when columns are distinct.
-    has_two_columns = len(left) >= 3 and len(right) >= 3
+    has_two_columns = len(left) >= 2 and len(right) >= 2
 
     if not has_two_columns:
         ordered = sorted(blocks, key=lambda b: (b["y0"], b["x0"]))
