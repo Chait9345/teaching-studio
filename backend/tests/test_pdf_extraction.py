@@ -17,21 +17,32 @@ class PDFExtractionLayoutTests(unittest.TestCase):
     def test_two_column_page_reads_left_column_before_right_column(self):
         def draw(page):
             page.insert_textbox(
-                pymupdf.Rect(40, 60, 270, 300),
-                "LEFT COLUMN QUESTION 1\nLEFT COLUMN OPTION A\nLEFT COLUMN QUESTION 2",
+                pymupdf.Rect(40, 60, 270, 150),
+                "LEFT COLUMN QUESTION 1\nLEFT COLUMN OPTION A",
                 fontsize=12,
             )
             page.insert_textbox(
-                pymupdf.Rect(330, 60, 560, 300),
-                "RIGHT COLUMN QUESTION 3\nRIGHT COLUMN OPTION A\nRIGHT COLUMN QUESTION 4",
+                pymupdf.Rect(40, 180, 270, 270),
+                "LEFT COLUMN QUESTION 2\nLEFT COLUMN OPTION B",
+                fontsize=12,
+            )
+            page.insert_textbox(
+                pymupdf.Rect(330, 60, 560, 150),
+                "RIGHT COLUMN QUESTION 3\nRIGHT COLUMN OPTION A",
+                fontsize=12,
+            )
+            page.insert_textbox(
+                pymupdf.Rect(330, 180, 560, 270),
+                "RIGHT COLUMN QUESTION 4\nRIGHT COLUMN OPTION B",
                 fontsize=12,
             )
 
         pages = extract_pdf_pages(self._make_pdf(draw))
         text = pages[0]["text_content"]
 
-        self.assertLess(text.index("LEFT COLUMN QUESTION 1"), text.index("RIGHT COLUMN QUESTION 3"))
+        self.assertLess(text.index("LEFT COLUMN QUESTION 1"), text.index("LEFT COLUMN QUESTION 2"))
         self.assertLess(text.index("LEFT COLUMN QUESTION 2"), text.index("RIGHT COLUMN QUESTION 3"))
+        self.assertLess(text.index("RIGHT COLUMN QUESTION 3"), text.index("RIGHT COLUMN QUESTION 4"))
         self.assertTrue(pages[0]["has_text"])
         self.assertEqual(pages[0]["page_number"], 1)
 
