@@ -39,6 +39,35 @@ interface DeleteResponse {
   document_id: string
 }
 
+interface ExtractionSummary {
+  document_id: string
+  filename: string
+  status: string
+  page_count: number
+  pages_with_text: number
+  pages_likely_needing_ocr: number
+  total_characters: number
+  extraction_method: string
+  message: string
+}
+
+interface ExtractedPage {
+  page_number: number
+  text: string
+  char_count: number
+  has_text: boolean
+  likely_needs_ocr: boolean
+  extraction_method: string
+}
+
+interface ExtractedPagesResponse {
+  document_id: string
+  items: ExtractedPage[]
+  total: number
+  skip: number
+  limit: number
+}
+
 const PAGE_SIZE = 20
 
 function formatFileSize(bytes: number): string {
@@ -63,6 +92,9 @@ export default function DocumentsPanel() {
   const [activePreview, setActivePreview] = useState<PreviewResponse | null>(null)
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [extractingId, setExtractingId] = useState<string | null>(null)
+  const [extraction, setExtraction] = useState<ExtractionSummary | null>(null)
+  const [extractedPages, setExtractedPages] = useState<ExtractedPage[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -146,6 +178,37 @@ export default function DocumentsPanel() {
       setError(err instanceof Error ? err.message : 'Unable to open PDF preview.')
     } finally {
       setPreviewLoadingId(null)
+    }
+  }
+
+
+  async function handleExtract(document: DocumentItem) {
+    if (!accessToken) return
+
+    setExtractingId(document.id)
+    setError('')
+    setNotice('')
+    setExtraction(null)
+    setExtractedPages([])
+
+    try {
+      const documentPath = '/api/v1/documents/' + encodeURIComponent(document.id)
+      const summary = await apiRequest<ExtractionSummary>(
+        documentPath + '/extract',
+        { method: 'POST', accessToken },
+      )
+      const pages = await apiRequest<ExtractedPagesResponse>(
+        documentPath + '/pages?skip=0&limit=20',
+        { accessToken },
+      )
+      setExtraction(summary)
+      setExtractedPages(pages.items)
+      setNotice('Native text extraction completed. Review the extracted pages below.')
+      await loadDocuments(skip)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Text extraction failed.')
+    } finally {
+      setExtractingId(null)
     }
   }
 
@@ -236,6 +299,15 @@ export default function DocumentsPanel() {
                 >
                   {previewLoadingId === document.id ? 'Opening...' : 'Preview'}
                 </button>
+
+                <button
+                  type="button"
+                  className="document-action-primary"
+                  onClick={() => void handleExtract(document)}
+                  disabled={extractingId === document.id || deletingId === document.id}
+                >
+                  {extractingId === document.id ? 'Extracting...' : 'Extract text'}
+                </button>
                 <button
                   type="button"
                   className="document-action-danger"
@@ -269,6 +341,45 @@ export default function DocumentsPanel() {
           </button>
         </div>
       </div>
+
+
+      {extraction && (
+        <section className="extraction-results" aria-label="Text extraction results">
+          <div className="extraction-results-heading">
+            <div>
+              <p className="documents-eyebrow">NATIVE TEXT EXTRACTION</p>
+              <h3>{extraction.filename}</h3>
+              <p>
+                {extraction.pages_with_text} of {extraction.page_count} pages contain extracted text
+                · {extraction.total_characters.toLocaleString()} characters
+              </p>
+            </div>
+            <div className="extraction-stats">
+              <span>{extraction.pages_likely_needing_ocr} pages flagged for OCR review</span>
+            </div>
+          </div>
+          <p className="extraction-note">
+            This is native PDF text only. Pages flagged for OCR are not yet processed by OCR.
+          </p>
+          <div className="extracted-pages-list">
+            {extractedPages.map((page) => (
+              <article className="extracted-page" key={page.page_number}>
+                <div className="extracted-page-heading">
+                  <strong>Page {page.page_number}</strong>
+                  <span>{page.char_count} characters</span>
+                  {page.likely_needs_ocr && <span className="extraction-warning">Possible scan / OCR review</span>}
+                </div>
+                <pre>{page.text || '[No selectable text found on this page]'}</pre>
+              </article>
+            ))}
+          </div>
+          {extraction.page_count > extractedPages.length && (
+            <p className="extraction-note">
+              Showing the first {extractedPages.length} pages. Full page retrieval is available through the paginated API.
+            </p>
+          )}
+        </section>
+      )}
 
       {activePreview && (
         <section className="document-preview" aria-label="PDF preview">
