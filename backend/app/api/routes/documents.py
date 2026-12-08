@@ -17,6 +17,7 @@ from fastapi import (
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_db
 from app.core.security import get_current_user
@@ -25,6 +26,7 @@ from app.models.document_page import DocumentPage
 from app.models.user_profile import UserProfile
 from app.services.storage import StorageError, create_signed_url, delete_pdf, download_pdf, upload_pdf
 from app.services.pdf_extraction import PDFExtractionError, extract_pdf_pages
+from app.services.math_ocr import MathOCRError, recognize_page_math
 
 
 router = APIRouter()
@@ -594,6 +596,75 @@ async def extract_document_text(
         "extraction_method": "native_text",
         "message": "Native PDF text extraction completed. OCR has not been run.",
     }
+
+
+# ============================================================
+# POST /{document_id}/math-ocr/{page_number}
+# Preview visual OCR candidates without modifying native extraction.
+# ============================================================
+
+@router.post("/{document_id}/math-ocr/{page_number}")
+async def preview_math_ocr(
+    document_id: uuid.UUID,
+    page_number: int,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Run optional visual OCR on one page; results always require teacher review."""
+    try:
+        user_id = uuid.UUID(current_user["sub"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticated user.",
+        )
+
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id,
+        )
+    )
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+
+    if page_number < 1 or page_number > document.page_count:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Page number is outside the document.",
+        )
+
+    access_token = get_access_token(request)
+    try:
+        pdf_content = await download_pdf(
+            access_token=access_token,
+            storage_path=document.storage_path,
+        )
+    except StorageError:
+        logger.exception("Could not download PDF %s for math OCR", document_id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not retrieve the PDF from private storage.",
+        )
+
+    try:
+        result = await run_in_threadpool(
+            recognize_page_math, pdf_content, page_number
+        )
+    except MathOCRError as exc:
+        logger.exception("Visual math OCR failed for document %s page %s", document_id, page_number)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        )
+
+    result["document_id"] = str(document_id)
+    result["filename"] = document.filename
+    return result
 
 
 # ============================================================
