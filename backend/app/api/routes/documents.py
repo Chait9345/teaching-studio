@@ -22,7 +22,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.document import Document
 from app.models.user_profile import UserProfile
-from app.services.storage import StorageError, delete_pdf, upload_pdf
+from app.services.storage import StorageError, delete_pdf, upload_pdf,create_signed_url
 
 
 router = APIRouter()
@@ -340,6 +340,72 @@ def list_documents(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to retrieve documents.",
         )
+
+# ============================================================
+# GET /{document_id}/preview
+# Generate a temporary URL for viewing a private PDF.
+# ============================================================
+
+@router.get("/{document_id}/preview")
+async def preview_document(
+    document_id: uuid.UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Generate a temporary signed URL for an authenticated
+    user's own PDF document.
+    """
+
+    try:
+        user_id = uuid.UUID(current_user["sub"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticated user.",
+        )
+
+    # Verify document ownership before generating the URL.
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id,
+        )
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+
+    access_token = get_access_token(request)
+
+    try:
+        signed_url = await create_signed_url(
+            access_token=access_token,
+            storage_path=document.storage_path,
+            expires_in=300,
+        )
+
+    except StorageError:
+        logger.exception(
+            "Preview URL generation failed for document %s",
+            document_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not generate the document preview URL.",
+        )
+
+    return {
+        "document_id": str(document.id),
+        "filename": document.filename,
+        "page_count": document.page_count,
+        "preview_url": signed_url,
+        "expires_in": 300,
+    }
 
 
 # ============================================================
