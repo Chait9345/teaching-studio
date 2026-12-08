@@ -22,7 +22,7 @@ class Document(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('uploaded', 'queued', 'processing', "
+            "status IN ('uploaded', 'queued', 'processing', 'extracted', "
             "'review_required', 'completed', 'failed')",
             name="ck_documents_status",
         ),
