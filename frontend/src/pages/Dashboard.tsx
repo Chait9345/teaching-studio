@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useAuth } from '../context/useAuth'
 import { apiRequest } from '../lib/api'
+import DocumentsPanel from '../components/DocumentsPanel'
 
 interface BackendUser {
   id: string
@@ -247,6 +248,7 @@ export default function Dashboard() {
             </div>
           )}
         </div>
+        <DocumentsPanel />
       </section>
     </main>
   )
