@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     SUPABASE_URL: str
     SUPABASE_JWKS_URL: str
     SUPABASE_JWT_ISSUER: str
-
+    SUPABASE_PUBLISHABLE_KEY: str
+    SUPABASE_STORAGE_BUCKET: str = "teaching-documents"
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
