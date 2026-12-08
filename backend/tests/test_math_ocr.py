@@ -14,7 +14,7 @@ class FakeRecognizer:
         return [
             {
                 "type": "isolated",
-                "text": r"\\lim_{x \\to 0} \\frac{\\sin x}{x}",
+                "text": r"\lim_{x \to 0} \frac{\sin x}{x}",
                 "score": 0.97,
                 "position": [[10, 20], [80, 20], [80, 50], [10, 50]],
                 "line_number": 0,
