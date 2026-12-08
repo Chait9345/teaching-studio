@@ -58,18 +58,27 @@ class PDFExtractionLayoutTests(unittest.TestCase):
         self.assertLess(text.index("FIRST LINE"), text.index("SECOND LINE"))
         self.assertLess(text.index("SECOND LINE"), text.index("THIRD LINE"))
 
-
     def test_two_column_page_keeps_header_and_footer_without_interleaving(self):
         def draw(page):
             page.insert_text((40, 25), "DOCUMENT HEADER", fontsize=10)
             page.insert_textbox(
-                pymupdf.Rect(40, 70, 275, 180),
-                "LEFT QUESTION 1\\nLEFT QUESTION 2\\nLEFT QUESTION 3",
+                pymupdf.Rect(40, 70, 275, 120),
+                "LEFT QUESTION 1",
                 fontsize=11,
             )
             page.insert_textbox(
-                pymupdf.Rect(325, 70, 560, 180),
-                "RIGHT QUESTION 4\\nRIGHT QUESTION 5\\nRIGHT QUESTION 6",
+                pymupdf.Rect(40, 150, 275, 200),
+                "LEFT QUESTION 2",
+                fontsize=11,
+            )
+            page.insert_textbox(
+                pymupdf.Rect(325, 70, 560, 120),
+                "RIGHT QUESTION 3",
+                fontsize=11,
+            )
+            page.insert_textbox(
+                pymupdf.Rect(325, 150, 560, 200),
+                "RIGHT QUESTION 4",
                 fontsize=11,
             )
             page.insert_text((40, 785), "DOCUMENT FOOTER", fontsize=10)
@@ -79,14 +88,13 @@ class PDFExtractionLayoutTests(unittest.TestCase):
 
         self.assertLess(text.index("DOCUMENT HEADER"), text.index("LEFT QUESTION 1"))
         self.assertLess(text.index("LEFT QUESTION 1"), text.index("LEFT QUESTION 2"))
-        self.assertLess(text.index("LEFT QUESTION 2"), text.index("LEFT QUESTION 3"))
-        self.assertLess(text.index("LEFT QUESTION 3"), text.index("RIGHT QUESTION 4"))
-        self.assertLess(text.index("RIGHT QUESTION 4"), text.index("RIGHT QUESTION 6"))
-        self.assertLess(text.index("RIGHT QUESTION 6"), text.index("DOCUMENT FOOTER"))
+        self.assertLess(text.index("LEFT QUESTION 2"), text.index("RIGHT QUESTION 3"))
+        self.assertLess(text.index("RIGHT QUESTION 3"), text.index("RIGHT QUESTION 4"))
+        self.assertLess(text.index("RIGHT QUESTION 4"), text.index("DOCUMENT FOOTER"))
 
     def test_private_use_math_glyph_is_flagged_for_review(self):
         def draw(page):
-            page.insert_text((50, 80), "Math symbol: \\uf0ae", fontsize=12)
+            page.insert_text((50, 80), "Math symbol: \uf0ae", fontsize=12)
 
         pages = extract_pdf_pages(self._make_pdf(draw))
         self.assertTrue(pages[0]["likely_needs_ocr"])
