@@ -14,15 +14,17 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.document import Document
+from app.models.document_page import DocumentPage
 from app.models.user_profile import UserProfile
-from app.services.storage import StorageError, delete_pdf, upload_pdf,create_signed_url
+from app.services.storage import StorageError, create_signed_url, delete_pdf, download_pdf, upload_pdf
+from app.services.pdf_extraction import PDFExtractionError, extract_pdf_pages
 
 
 router = APIRouter()
@@ -490,4 +492,174 @@ async def delete_document(
     return {
         "message": "Document deleted successfully.",
         "document_id": str(document_id),
+    }
+
+
+# ============================================================
+# POST /{document_id}/extract
+# Extract native PDF text and persist one record per page.
+# ============================================================
+
+@router.post("/{document_id}/extract")
+async def extract_document_text(
+    document_id: uuid.UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Extract native text from each page of the authenticated user's PDF."""
+    try:
+        user_id = uuid.UUID(current_user["sub"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticated user.",
+        )
+
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id,
+        )
+    )
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+
+    access_token = get_access_token(request)
+
+    try:
+        pdf_content = await download_pdf(
+            access_token=access_token,
+            storage_path=document.storage_path,
+        )
+    except StorageError:
+        logger.exception("Could not download PDF %s for extraction", document_id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not retrieve the PDF from private storage.",
+        )
+
+    try:
+        extracted_pages = extract_pdf_pages(pdf_content)
+    except PDFExtractionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
+
+    if len(extracted_pages) != document.page_count:
+        logger.warning(
+            "PDF page count changed during extraction for document %s: stored=%s extracted=%s",
+            document_id,
+            document.page_count,
+            len(extracted_pages),
+        )
+
+    try:
+        # Re-running extraction replaces the previous page results atomically.
+        db.execute(
+            delete(DocumentPage).where(DocumentPage.document_id == document_id)
+        )
+        db.add_all([
+            DocumentPage(document_id=document_id, **page_data)
+            for page_data in extracted_pages
+        ])
+        document.status = "extracted"
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Could not persist extracted pages for %s", document_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Extracted text could not be saved.",
+        )
+
+    pages_with_text = sum(1 for page in extracted_pages if page["has_text"])
+    pages_likely_needing_ocr = sum(
+        1 for page in extracted_pages if page["likely_needs_ocr"]
+    )
+    total_characters = sum(page["char_count"] for page in extracted_pages)
+
+    return {
+        "document_id": str(document.id),
+        "filename": document.filename,
+        "status": document.status,
+        "page_count": len(extracted_pages),
+        "pages_with_text": pages_with_text,
+        "pages_likely_needing_ocr": pages_likely_needing_ocr,
+        "total_characters": total_characters,
+        "extraction_method": "native_text",
+        "message": "Native PDF text extraction completed. OCR has not been run.",
+    }
+
+
+# ============================================================
+# GET /{document_id}/pages
+# Retrieve persisted page-level extraction results.
+# ============================================================
+
+@router.get("/{document_id}/pages")
+def get_document_pages(
+    document_id: uuid.UUID,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return page-level extracted text for an owned document."""
+    try:
+        user_id = uuid.UUID(current_user["sub"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticated user.",
+        )
+
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id,
+        )
+    )
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+
+    count_statement = (
+        select(func.count())
+        .select_from(DocumentPage)
+        .where(DocumentPage.document_id == document_id)
+    )
+    total = db.scalar(count_statement) or 0
+
+    page_statement = (
+        select(DocumentPage)
+        .where(DocumentPage.document_id == document_id)
+        .order_by(DocumentPage.page_number.asc())
+        .offset(skip)
+        .limit(limit)
+    )
+    pages = db.scalars(page_statement).all()
+
+    return {
+        "document_id": str(document_id),
+        "items": [
+            {
+                "page_number": page.page_number,
+                "text": page.text_content,
+                "char_count": page.char_count,
+                "has_text": page.has_text,
+                "likely_needs_ocr": page.likely_needs_ocr,
+                "extraction_method": page.extraction_method,
+            }
+            for page in pages
+        ],
+        "total": total,
+        "skip": skip,
+        "limit": limit,
     }
