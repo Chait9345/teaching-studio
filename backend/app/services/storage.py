@@ -152,3 +152,30 @@ async def create_signed_url(
         f"{settings.SUPABASE_URL.rstrip('/')}"
         f"/storage/v1{signed_path}"
     )
+
+
+async def download_pdf(
+    *,
+    access_token: str,
+    storage_path: str,
+) -> bytes:
+    """Download a user's private PDF using their own Supabase JWT."""
+    headers = _headers(access_token)
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.get(
+                _storage_url(storage_path),
+                headers=headers,
+            )
+    except httpx.RequestError as exc:
+        raise StorageError(
+            "Could not connect to Supabase Storage"
+        ) from exc
+
+    if response.status_code != 200:
+        raise StorageError(
+            f"Supabase Storage download failed (HTTP {response.status_code})"
+        )
+
+    return response.content
