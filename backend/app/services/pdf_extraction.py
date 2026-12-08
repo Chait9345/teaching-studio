@@ -19,16 +19,15 @@ def _block_text(block: dict) -> str:
 
 def _layout_aware_page_text(page: pymupdf.Page) -> tuple[str, str]:
     """
-    Reconstruct text by column, not by alternating horizontal bands.
+    Reconstruct text by column rather than alternating horizontal bands.
 
-    The previous implementation treated many ordinary text blocks as wide
-    separators. On dense question sheets this caused the left and right
-    columns to interleave. This version uses block centres to split a clear
-    two-column page at its horizontal midpoint, then reads each column
-    top-to-bottom. Page-wide headers/footers are kept outside the columns.
+    The column split uses block centres. Header/footer blocks are kept outside
+    the columns so full-width page furniture cannot disrupt question order.
+    This remains a heuristic; visual review is required for complex layouts.
     """
     page_dict = page.get_text("dict", sort=False)
     page_width = float(page.rect.width)
+    page_height = float(page.rect.height)
     blocks: list[dict] = []
 
     for raw in page_dict.get("blocks", []):
@@ -44,63 +43,38 @@ def _layout_aware_page_text(page: pymupdf.Page) -> tuple[str, str]:
             "y0": y0,
             "x1": x1,
             "y1": y1,
-            "width": max(0.0, x1 - x0),
             "center_x": (x0 + x1) / 2,
         })
 
     if not blocks:
         return "", "single_column"
 
-    # Only genuinely page-spanning blocks are kept outside the column streams.
-    wide_threshold = page_width * 0.78
-    wide_blocks = [b for b in blocks if b["width"] >= wide_threshold]
-    body_blocks = [b for b in blocks if b["width"] < wide_threshold]
+    # These margins contain running headers/footers on the supplied coaching PDF.
+    top_blocks = [b for b in blocks if b["y1"] <= 38]
+    bottom_blocks = [b for b in blocks if b["y0"] >= page_height - 58]
+    furniture = top_blocks + bottom_blocks
+    body_blocks = [b for b in blocks if b not in furniture]
 
     midpoint = page_width / 2
     left = [b for b in body_blocks if b["center_x"] < midpoint]
     right = [b for b in body_blocks if b["center_x"] >= midpoint]
 
-    # Require multiple blocks on each side and meaningful horizontal separation.
-    # This avoids treating a normal single-column page as two columns.
+    # The supplied two-column pages contain several independent blocks per side.
+    # Do not use block-edge overlap as a gutter test: watermark and equation
+    # blocks can extend across the visual gutter even when columns are distinct.
     has_two_columns = len(left) >= 3 and len(right) >= 3
-    if has_two_columns:
-        left_extent = max(b["x1"] for b in left)
-        right_extent = min(b["x0"] for b in right)
-        has_gutter = right_extent - left_extent >= -page_width * 0.035
-        has_two_columns = has_gutter
 
     if not has_two_columns:
         ordered = sorted(blocks, key=lambda b: (b["y0"], b["x0"]))
         return "\n\n".join(b["text"] for b in ordered), "single_column"
 
     key = lambda b: (b["y0"], b["x0"])
+    top_blocks.sort(key=key)
     left.sort(key=key)
     right.sort(key=key)
+    bottom_blocks.sort(key=key)
 
-    # Page-wide headers and footers should not split the question columns.
-    # Keep top-page material before both columns and bottom-page material after.
-    body_top = min(b["y0"] for b in body_blocks)
-    body_bottom = max(b["y1"] for b in body_blocks)
-    top_wide = sorted(
-        [b for b in wide_blocks if b["y1"] <= body_top + 8],
-        key=key,
-    )
-    bottom_wide = sorted(
-        [b for b in wide_blocks if b["y0"] >= body_bottom - 8],
-        key=key,
-    )
-    middle_wide = sorted(
-        [b for b in wide_blocks if b not in top_wide and b not in bottom_wide],
-        key=key,
-    )
-
-    ordered = (
-        top_wide
-        + left
-        + middle_wide
-        + right
-        + bottom_wide
-    )
+    ordered = top_blocks + left + right + bottom_blocks
     return "\n\n".join(b["text"] for b in ordered), "two_column"
 
 
