@@ -85,7 +85,7 @@ export default function DocumentsPanel() {
     } finally {
       setLoading(false)
     }
-  }, [accessToken, skip])
+  }, [accessToken])
 
   useEffect(() => {
     void loadDocuments(0)
