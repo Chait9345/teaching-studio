@@ -17,20 +17,10 @@ def _block_text(block: dict) -> str:
     return "\n".join(lines).strip()
 
 
-def _layout_aware_page_text(page: pymupdf.Page) -> tuple[str, str]:
-    """
-    Reconstruct text by column rather than alternating horizontal bands.
-
-    The column split uses block centres. Header/footer blocks are kept outside
-    the columns so full-width page furniture cannot disrupt question order.
-    This remains a heuristic; visual review is required for complex layouts.
-    """
-    page_dict = page.get_text("dict", sort=False)
-    page_width = float(page.rect.width)
-    page_height = float(page.rect.height)
+def _page_blocks(page: pymupdf.Page) -> list[dict]:
+    """Return non-empty text blocks with their page coordinates."""
     blocks: list[dict] = []
-
-    for raw in page_dict.get("blocks", []):
+    for raw in page.get_text("dict", sort=False).get("blocks", []):
         if raw.get("type") != 0:
             continue
         text = _block_text(raw)
@@ -43,55 +33,115 @@ def _layout_aware_page_text(page: pymupdf.Page) -> tuple[str, str]:
             "y0": y0,
             "x1": x1,
             "y1": y1,
+            "width": max(0.0, x1 - x0),
             "center_x": (x0 + x1) / 2,
         })
+    return blocks
 
+
+def _find_column_split(blocks: list[dict], page_width: float) -> float | None:
+    """
+    Find a real horizontal gutter using the largest gap between block centres.
+
+    Requiring a substantial gap and multiple reasonably narrow blocks on both
+    sides avoids treating ordinary single-column pages as two columns.
+    """
+    candidates = sorted(blocks, key=lambda block: block["center_x"])
+    if len(candidates) < 4:
+        return None
+
+    centres = [block["center_x"] for block in candidates]
+    gaps = [
+        (centres[index + 1] - centres[index], index)
+        for index in range(len(centres) - 1)
+    ]
+    gap, split_index = max(gaps, key=lambda item: item[0])
+    if gap < page_width * 0.12:
+        return None
+
+    left = candidates[: split_index + 1]
+    right = candidates[split_index + 1 :]
+    if len(left) < 2 or len(right) < 2:
+        return None
+
+    # Blocks spanning most of the page are not evidence of either column.
+    max_column_width = page_width * 0.72
+    if any(block["width"] > max_column_width for block in left + right):
+        return None
+
+    split = (centres[split_index] + centres[split_index + 1]) / 2
+    if split < page_width * 0.30 or split > page_width * 0.70:
+        return None
+    return split
+
+
+def _layout_aware_page_text(page: pymupdf.Page) -> tuple[str, str]:
+    """
+    Reconstruct common one- and two-column pages while preserving block text.
+
+    This is a reading-order heuristic, not mathematical OCR. Complex pages and
+    pages with damaged font maps must still be visually reviewed.
+    """
+    page_width = float(page.rect.width)
+    page_height = float(page.rect.height)
+    blocks = _page_blocks(page)
     if not blocks:
         return "", "single_column"
 
-    # These margins contain running headers/footers on the supplied coaching PDF.
-    top_blocks = [b for b in blocks if b["y1"] <= 38]
-    bottom_blocks = [b for b in blocks if b["y0"] >= page_height - 58]
-    furniture = top_blocks + bottom_blocks
-    body_blocks = [b for b in blocks if b not in furniture]
+    # Keep running furniture separate. Use relative bounds so both Letter and
+    # A4 pages are handled consistently.
+    top_limit = min(42.0, page_height * 0.06)
+    bottom_limit = max(page_height - 58.0, page_height * 0.92)
+    top_blocks = [block for block in blocks if block["y1"] <= top_limit]
+    bottom_blocks = [block for block in blocks if block["y0"] >= bottom_limit]
+    furniture_ids = {id(block) for block in top_blocks + bottom_blocks}
+    body_blocks = [block for block in blocks if id(block) not in furniture_ids]
 
-    midpoint = page_width / 2
-    left = [b for b in body_blocks if b["center_x"] < midpoint]
-    right = [b for b in body_blocks if b["center_x"] >= midpoint]
-
-    # The supplied two-column pages contain several independent blocks per side.
-    # Do not use block-edge overlap as a gutter test: watermark and equation
-    # blocks can extend across the visual gutter even when columns are distinct.
-    has_two_columns = len(left) >= 2 and len(right) >= 2
-
-    if not has_two_columns:
-        ordered = sorted(blocks, key=lambda b: (b["y0"], b["x0"]))
-        return "\n\n".join(b["text"] for b in ordered), "single_column"
-
-    key = lambda b: (b["y0"], b["x0"])
+    split = _find_column_split(body_blocks, page_width)
+    key = lambda block: (block["y0"], block["x0"])
     top_blocks.sort(key=key)
-    left.sort(key=key)
-    right.sort(key=key)
     bottom_blocks.sort(key=key)
 
+    if split is None:
+        ordered = sorted(blocks, key=key)
+        return "\n\n".join(block["text"] for block in ordered), "single_column"
+
+    left = sorted(
+        (block for block in body_blocks if block["center_x"] < split),
+        key=key,
+    )
+    right = sorted(
+        (block for block in body_blocks if block["center_x"] >= split),
+        key=key,
+    )
     ordered = top_blocks + left + right + bottom_blocks
-    return "\n\n".join(b["text"] for b in ordered), "two_column"
+    return "\n\n".join(block["text"] for block in ordered), "two_column"
 
 
 def _has_suspicious_encoding(text: str) -> bool:
-    """Flag replacement/private-use glyphs that may indicate broken font mapping."""
+    """
+    Detect characters commonly produced by broken PDF font-to-Unicode maps.
+
+    Private-use characters are especially important in older coaching PDFs:
+    they can represent mathematical glyphs but do not reveal which glyph was
+    intended. Do not guess a replacement character.
+    """
+    suspicious_format_chars = {"\u200b", "\u200c", "\u200d", "\ufeff"}
     return any(
-        char == "\ufffd" or unicodedata.category(char) == "Co"
+        char == "\ufffd"
+        or char in suspicious_format_chars
+        or unicodedata.category(char) in {"Co", "Cs", "Cn"}
         for char in text
     )
 
 
 def extract_pdf_pages(content: bytes) -> list[dict]:
     """
-    Extract native text page by page.
+    Extract native text page by page and flag pages requiring visual review.
 
-    Column ordering is heuristic. This function does not perform OCR and
-    cannot guarantee that mathematical notation survives font decoding.
+    Native extraction is deliberately retained as-is. It cannot reliably
+    repair missing mathematical glyph mappings; OCR must be a separate,
+    explicitly reviewed operation rather than silently replacing formulas.
     """
     try:
         pdf = pymupdf.open(stream=content, filetype="pdf")
@@ -122,7 +172,8 @@ def extract_pdf_pages(content: bytes) -> list[dict]:
                 "text_content": normalized,
                 "char_count": char_count,
                 "has_text": has_text,
-                # A review flag only; OCR may not repair mathematical font maps.
+                # This is a review/OCR-candidate flag, not a claim that OCR
+                # will correctly recognize mathematical notation.
                 "likely_needs_ocr": char_count < 20 or suspicious_encoding,
                 "extraction_method": "native_text",
             })
