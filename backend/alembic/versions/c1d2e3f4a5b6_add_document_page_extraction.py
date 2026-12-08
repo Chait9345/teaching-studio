@@ -43,6 +43,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("UPDATE documents SET status = 'uploaded' WHERE status = 'extracted'")
     op.drop_index("ix_document_pages_document_id", table_name="document_pages")
     op.drop_table("document_pages")
     op.drop_constraint("ck_documents_status", "documents", type_="check")
