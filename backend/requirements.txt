@@ -8,3 +8,4 @@ PyJWT[crypto]==2.15.1
 httpx==0.29.0
 python-multipart==0.0.20
 PyMuPDF>=1.26,<2.0
+Pillow>=10,<13
