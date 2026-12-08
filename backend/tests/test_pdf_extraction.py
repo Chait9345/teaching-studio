@@ -57,9 +57,8 @@ class PDFExtractionLayoutTests(unittest.TestCase):
             page.insert_text((330, 250), "RIGHT QUESTION 4", fontsize=11)
             page.insert_textbox(
                 pymupdf.Rect(130, 280, 470, 570),
-                "WATERMARK",
-                fontsize=72,
-                rotate=45,
+                "WATERMARK\nWATERMARK",
+                fontsize=80,
                 color=(0.8, 0.8, 0.8),
             )
 
