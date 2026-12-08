@@ -1,0 +1,3 @@
+# Optional visual OCR dependencies. Install only in the backend virtual environment.
+# Pix2Text downloads model weights on first use; expect a substantial initial download.
+pix2text==1.1.4
