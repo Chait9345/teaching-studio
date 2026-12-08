@@ -1,5 +1,5 @@
-from urllib.parse import quote
 
+from urllib.parse import quote
 import httpx
 
 from app.core.config import settings
@@ -75,8 +75,12 @@ async def delete_pdf(
             "Could not connect to Supabase Storage"
         ) from exc
 
-    if response.status_code not in (200, 204):
-        raise StorageError(
-            f"Supabase Storage deletion failed "
-            f"(HTTP {response.status_code})"
-        )
+    # A missing object is treated as already deleted.
+    # This allows safe retries after partial failures.
+    if response.status_code in (200, 204, 404):
+        return
+
+    raise StorageError(
+        f"Supabase Storage deletion failed "
+        f"(HTTP {response.status_code})"
+    )

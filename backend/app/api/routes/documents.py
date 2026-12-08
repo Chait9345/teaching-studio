@@ -9,10 +9,12 @@ from fastapi import (
     Depends,
     File,
     HTTPException,
+    Query,
     Request,
     UploadFile,
     status,
 )
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -22,10 +24,12 @@ from app.models.document import Document
 from app.models.user_profile import UserProfile
 from app.services.storage import StorageError, delete_pdf, upload_pdf
 
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
+
 ALLOWED_CONTENT_TYPES = {
     "application/pdf",
     "application/octet-stream",
@@ -98,6 +102,11 @@ def get_access_token(request: Request) -> str:
 
     return token.strip()
 
+
+# ============================================================
+# POST /upload
+# Upload a PDF to Supabase Storage and save its metadata.
+# ============================================================
 
 @router.post(
     "/upload",
@@ -188,9 +197,7 @@ async def upload_document(
                 content=content,
             )
         except StorageError:
-            logger.exception(
-                "Supabase Storage upload failed"
-            )
+            logger.exception("Supabase Storage upload failed")
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Could not upload the document to storage.",
@@ -253,3 +260,168 @@ async def upload_document(
 
     finally:
         await file.close()
+
+
+# ============================================================
+# GET /
+# List the authenticated user's documents with pagination.
+# ============================================================
+
+@router.get("/")
+def list_documents(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    List documents belonging to the authenticated user.
+
+    Supports pagination and returns newest documents first.
+    """
+
+    try:
+        user_id = uuid.UUID(current_user["sub"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticated user.",
+        )
+
+    try:
+        # Count only this user's documents.
+        count_statement = (
+            select(func.count())
+            .select_from(Document)
+            .where(Document.user_id == user_id)
+        )
+
+        total = db.scalar(count_statement) or 0
+
+        # Fetch this user's documents with pagination.
+        documents_statement = (
+            select(Document)
+            .where(Document.user_id == user_id)
+            .order_by(
+                Document.created_at.desc(),
+                Document.id.desc(),
+            )
+            .offset(skip)
+            .limit(limit)
+        )
+
+        documents = db.scalars(documents_statement).all()
+
+        return {
+            "items": [
+                {
+                    "id": str(document.id),
+                    "filename": document.filename,
+                    "file_size": document.file_size,
+                    "mime_type": document.mime_type,
+                    "page_count": document.page_count,
+                    "status": document.status,
+                    "created_at": document.created_at,
+                    "updated_at": document.updated_at,
+                }
+                for document in documents
+            ],
+            "total": total,
+            "skip": skip,
+            "limit": limit,
+        }
+
+    except SQLAlchemyError:
+        logger.exception(
+            "Failed to list documents for user %s",
+            user_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve documents.",
+        )
+
+
+# ============================================================
+# DELETE /{document_id}
+# Delete the PDF from Supabase Storage and its DB record.
+# ============================================================
+
+@router.delete("/{document_id}")
+async def delete_document(
+    document_id: uuid.UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Delete an authenticated user's document from Storage
+    and PostgreSQL.
+    """
+
+    try:
+        user_id = uuid.UUID(current_user["sub"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticated user.",
+        )
+
+    # Find the document using BOTH its ID and owner ID.
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id,
+        )
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+
+    access_token = get_access_token(request)
+
+    # Delete the original PDF from private Supabase Storage.
+    try:
+        await delete_pdf(
+            access_token=access_token,
+            storage_path=document.storage_path,
+        )
+    except StorageError:
+        logger.exception(
+            "Storage deletion failed for document %s",
+            document_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not delete the document from storage.",
+        )
+
+    # Delete metadata only after Storage deletion succeeds.
+    try:
+        db.delete(document)
+        db.commit()
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        logger.exception(
+            "Database deletion failed for document %s",
+            document_id,
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                "The PDF was removed from storage, "
+                "but its database record could not be deleted. "
+                "Retry the deletion."
+            ),
+        )
+
+    return {
+        "message": "Document deleted successfully.",
+        "document_id": str(document_id),
+    }
